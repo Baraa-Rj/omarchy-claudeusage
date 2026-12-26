@@ -31,9 +31,9 @@ class Collect(unittest.TestCase):
                 f.write(json.dumps({"sessionId": "s1", **line}, separators=(",", ":")) + "\n")
         return path
 
-    def run_it(self, now=NOW):
+    def run_it(self, now=NOW, folder=None):
         return collect.collect(self.root / "claude", self.root / "state", self.root / "cache",
-                               self.root / "claude.json", now=now)
+                               self.root / "claude.json", now=now, folder=folder)
 
     @staticmethod
     def at(when):
@@ -112,13 +112,36 @@ class Collect(unittest.TestCase):
         skill = self.root / "claude/skills/website-deploy/SKILL.md"
         skill.parent.mkdir(parents=True)
         skill.write_text("---\nname: website-deploy\ndescription: >\n  Deploy the website\n  to production.\n---\n")
-        ideas = {i["kind"]: i for i in self.run_it()["skills"]}
+        flow = self.root / "flow"  # so that the skill is an installed one, not the person's own
+        ideas = {i["kind"]: i for i in self.run_it(folder=flow)["skills"]}
         self.assertEqual(set(ideas), {"use", "create"})
         self.assertEqual(ideas["use"]["skill"], "website-deploy")
         self.assertIn("check the latest", ideas["create"]["text"])
         # Once the skill is in use there is nothing to suggest.
         self.write("one", self.reply("m9", content=[{"type": "tool_use", "id": "t", "name": "Skill", "input": {"skill": "website-deploy"}}]))
-        self.assertEqual([i["kind"] for i in self.run_it()["skills"]], ["create"])
+        self.assertEqual([i["kind"] for i in self.run_it(folder=flow)["skills"]], ["create"])
+
+    def test_a_habit_your_own_skill_covers_is_not_suggested(self):
+        self.write("one", self.reply("m1"), *(self.prompt(f"check the latest news {n}", NOW - timedelta(days=n % 4, hours=1, minutes=n), f"a{n}")
+                                              for n in range(6)))
+        flow = self.root / "flow"
+        kinds = lambda folder: [i["kind"] for i in self.run_it(folder=folder)["skills"]]
+        self.assertEqual(kinds(flow), ["create"])
+        for home in (self.root / "claude/skills/check-latest", flow / "projects/shop/skills/check-latest"):
+            home.mkdir(parents=True)
+            (home / "SKILL.md").write_text("---\nname: check-latest\ndescription: Check the latest news\n---\n")
+        # It is new, so it has no uses yet: in a folder of its own, and in Claude Code's.
+        self.assertEqual(kinds(flow), [])
+        self.assertEqual(kinds(None), [])
+
+    def test_your_own_skill_covers_its_verb_about_a_subject_it_names(self):
+        catalog = {"check-latest": ("Sweep Slack for new messages, from anybody or one person", "")}
+        about = {n: collect.words(collect.spaced(n) + " " + d) for n, (d, _) in catalog.items()}
+        habit = lambda verb, *said: {"verb": verb, "subject": said[0], "words": set(said)}
+        message = next(iter(collect.words("message")))
+        self.assertEqual(collect.best_skill(habit("check", message, "ann", "bob"), catalog, about, {"check-latest"}), "check-latest")
+        self.assertIsNone(collect.best_skill(habit("send", message, "ann", "bob"), catalog, about, {"check-latest"}))
+        self.assertIsNone(collect.best_skill(habit("check", "invoice", "ann", "bob"), catalog, about, {"check-latest"}))
 
     def test_the_workflow_lists_skills_and_agents_with_their_uses(self):
         flow = self.root / "flow"

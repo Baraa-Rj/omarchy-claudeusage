@@ -527,7 +527,7 @@ def habits(rows):
             if len({datetime.fromtimestamp(ts).date() for ts, _, _ in same}) < REPEATED_DAYS:
                 continue
             tally = Counter(w for _, _, about in same for w in about)
-            out.append({"text": min((t for _, t, _ in same), key=len), "count": times, "subject": subject,
+            out.append({"text": min((t for _, t, _ in same), key=len), "count": times, "verb": verb, "subject": subject,
                         "words": {w for w, n in tally.items() if n >= times * 0.3} | {subject}})
     return sorted(out, key=lambda h: -h["count"])
 
@@ -539,7 +539,8 @@ def spaced(name):
 def best_skill(habit, catalog, about, own=()):
     """The skill whose description covers a habit, or None. It must share most
     of the habit's words, weighted by how rare they are, or be named after a
-    subject few other skills mention."""
+    subject few other skills mention. One of the person's `own` skills also
+    fits when its name has the habit's verb and it mentions the subject."""
     spread = {w: sum(w in a for a in about.values()) for w in habit["words"]}
     weight = {w: math.log((1 + len(about)) / (1 + n)) + 0.1 for w, n in spread.items()}
     fits = []
@@ -547,14 +548,18 @@ def best_skill(habit, catalog, about, own=()):
         shared = habit["words"] & known
         fit = sum(weight[w] for w in shared) / sum(weight.values())
         named = habit["subject"] in words(spaced(name)) and spread[habit["subject"]] <= 5
+        if name in own and habit["verb"] in spaced(name).split() and habit["subject"] in known:
+            named = True
         if named or (fit >= 0.6 and len(shared) >= 2):
             mentions = catalog[name][0].lower().count(habit["subject"])
             fits.append((named, not catalog[name][1], round(fit, 1), name in own, mentions, name))
     return max(fits)[-1] if fits else None
 
 
-def skill_ideas(db, claude, account, since, own=(), limit=3):
-    """For each habit: a skill that already covers it, or one to create."""
+def skill_ideas(db, claude, account, since, own=frozenset(), limit=3):
+    """For each habit: an installed skill that covers it, or one to create.
+    One of the person's `own` skills needs no suggestion, even before its
+    first use: they made it for this, and Claude starts it by itself."""
     rows = db.execute("SELECT ts, text FROM prompts WHERE ts >= ? ORDER BY ts", (since,)).fetchall()
     folders = [r[0] for r in db.execute(
         "SELECT DISTINCT s.cwd FROM sessions s JOIN replies r ON r.session = s.id WHERE r.ts >= ? AND s.cwd IS NOT NULL", (since,))]
@@ -565,7 +570,7 @@ def skill_ideas(db, claude, account, since, own=(), limit=3):
     for habit in habits(rows):
         match = best_skill(habit, catalog, about, own)
         if match:
-            if match.split(":")[-1] in used or any(i.get("skill") == match for i in ideas):
+            if match.split(":")[-1] in used | own or any(i.get("skill") == match for i in ideas):
                 continue
             ideas.append({"kind": "install" if catalog[match][1] else "use", "skill": match, "plugin": catalog[match][1],
                           "text": one_line(habit["text"], 80), "count": habit["count"]})
@@ -710,7 +715,7 @@ def collect(claude, state, cache, config, week_start=0, language="en", now=None,
         recent = (today - timedelta(days=IDEA_DAYS)).timestamp()
         flow = workflow(db, folder or claude, recent)
         own = {s["name"] for s in flow["skills"] if not s["project"]}
-        ideas = skill_ideas(db, claude, current, recent, own)
+        ideas = skill_ideas(db, claude, current, recent, {s["name"] for s in flow["skills"]})
 
         # Every finished week still wholly on record gets its report, once.
         reports = state / "reports"

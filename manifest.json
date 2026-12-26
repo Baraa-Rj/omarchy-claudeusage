@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "baraa.claudeusage",
   "name": "Claude Usage",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "author": "baraa",
   "description": "What you used Claude Code for, the tokens it took, and a weekly review with tips",
   "kinds": ["bar-widget"],
