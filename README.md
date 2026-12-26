@@ -2,6 +2,10 @@
 
 What you used [Claude Code](https://code.claude.com) for, the tokens it took, and what to do differently next time.
 
+![Omarchy bar widget](https://img.shields.io/badge/Omarchy-bar%20widget-1f6feb)
+![Languages: English and Arabic](https://img.shields.io/badge/languages-English%20%7C%20Arabic-6f42c1)
+[![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f)](LICENSE)
+
 - **In the bar:** new tokens today
 - **Usage:** today, this week or last week, with tokens compared with the period before, prompts, chats, models, a chart by day and what you worked on
 - **Accounts:** if you switch between several Claude accounts, the limits and tokens of each, and a nudge when the one in use is nearly full
@@ -16,6 +20,8 @@ Left click opens the card, right click refreshes.
 ```bash
 omarchy plugin add https://github.com/Baraa-Rj/omarchy-claudeusage.git --enable
 ```
+
+It needs a version of [Omarchy](https://omarchy.org) with plugin support (4 or newer). To remove it: `omarchy plugin remove baraa.claudeusage`.
 
 ## Requirements
 
@@ -54,9 +60,15 @@ English and Arabic are included; the widget follows Omarchy's language.
 ## Tests
 
 ```bash
-node --test tests/
+node --test
 python3 -B tests/test_collect.py
 ```
+
+## More for the Omarchy bar
+
+- [System Stats](https://github.com/Baraa-Rj/omarchy-sysstats): CPU, memory, temperature and the busiest processes
+- [Job Tracker](https://github.com/Baraa-Rj/omarchy-jobtracker): count your job applications with one click
+- [BongoCat](https://github.com/Baraa-Rj/omarchy-bongocat): your BongoCat's state, mood and pomodoro
 
 ## License
 
