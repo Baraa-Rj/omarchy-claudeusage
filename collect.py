@@ -21,6 +21,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 
+READS = 2                 # raise it when reading starts to keep something new
 KEEP_DAYS = 35            # how long single replies stay in the database
 TITLE_LENGTH = 100
 LONG_CONTEXT = 150_000    # tokens in one request that count as a long chat
@@ -168,15 +169,28 @@ def read_line(db, line, since, known):
                        "SET prompt = COALESCE(prompt, excluded.prompt)", (session, one_line(text)))
 
 
+def used_by(tool, asked):
+    """The skill a tool call uses, "agent:<name>" for an agent it starts, or
+    "". An agent without the Skill tool reads the skill's file instead."""
+    if tool == "Skill":
+        return one_line(asked.get("skill") or "", 80).lstrip("/")
+    if tool in ("Agent", "Task"):
+        return "agent:" + one_line(asked.get("subagent_type") or "general-purpose", 60)
+    if tool == "Read":
+        found = re.search(r"/skills/([^/]{1,80})/SKILL\.md$", str(asked.get("file_path") or ""))
+        return one_line(found.group(1), 80) if found else ""
+    return ""
+
+
 def read_reply(db, line, message, session, ts, owner):
     for block in message.get("content") or []:
         if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("id"):
             db.execute("INSERT OR IGNORE INTO tools VALUES(?, ?, ?, 0)",
                        (str(block["id"]), ts, one_line(block.get("name") or "?", 60)))
             asked = block.get("input")
-            if block.get("name") == "Skill" and isinstance(asked, dict) and asked.get("skill"):
-                db.execute("INSERT OR IGNORE INTO skills VALUES(?, ?, ?)",
-                           (str(block["id"]), ts, one_line(asked["skill"], 80).lstrip("/")))
+            used = used_by(block.get("name"), asked) if isinstance(asked, dict) else ""
+            if used:
+                db.execute("INSERT OR IGNORE INTO skills VALUES(?, ?, ?)", (str(block["id"]), ts, used))
     usage = message.get("usage")
     if not isinstance(usage, dict):
         return
@@ -332,6 +346,16 @@ def tips(db, start, end):
     return [{"id": t[0], "values": t[1:]} for t in found]
 
 
+# The person's own skill that helps with a tip, when they have one by this name.
+TIP_SKILLS = {"bigModel": "how-we-work", "interrupts": "how-we-work", "toolErrors": "correct"}
+
+
+def add_skills(tips, own):
+    for tip in tips:
+        skill = TIP_SKILLS.get(tip["id"], "")
+        tip["skill"] = skill if skill in own else ""
+
+
 def summary(db, start, end, before, before_end, days=0, limit=5):
     """One period, beside the stretch it is compared with. `start` and
     `before` are local datetimes; `days` asks for that many daily totals."""
@@ -394,6 +418,32 @@ def read_skill(path):
     name, about = field("name"), field("description")
     name = one_line(name.group(1).strip(" \"'"), 60) if name else Path(path).parent.name
     return (name, one_line(about.group(1).strip(" \"'"), 1500)) if about else None
+
+
+def workflow(db, folder, since):
+    """The person's own skills and agents, with how often each was used. In
+    `folder`: skills/<name>/SKILL.md, agents/<name>.md, and the skills of one
+    project in projects/<project>/skills/."""
+    uses = Counter()
+    for name, n in db.execute("SELECT name, COUNT(*) FROM skills WHERE ts >= ? GROUP BY name", (since,)):
+        uses[name if name.startswith("agent:") else name.split(":")[-1]] += n
+
+    def listed(paths, prefix="", project=""):
+        out = []
+        for path in sorted(paths):
+            found = read_skill(path)
+            if found:
+                # An agent file without a name field is called after itself.
+                name = path.stem if found[0] == path.parent.name and prefix else found[0]
+                out.append({"name": name, "about": one_line(found[1], 120), "project": project,
+                            "uses": uses[prefix + name], "file": str(path)})
+        return out
+
+    skills = listed(folder.glob("skills/*/SKILL.md"))
+    for path in sorted(folder.glob("projects/*/skills")):
+        skills += listed(path.glob("*/SKILL.md"), project=one_line(path.parent.name, 40))
+    return {"dir": str(folder), "links": (folder / "link.sh").is_file(),
+            "skills": skills, "agents": listed(folder.glob("agents/*.md"), "agent:")}
 
 
 def skill_catalog(claude, account, folders):
@@ -486,7 +536,7 @@ def spaced(name):
     return re.sub(r"[-_:.]", " ", name)
 
 
-def best_skill(habit, catalog, about):
+def best_skill(habit, catalog, about, own=()):
     """The skill whose description covers a habit, or None. It must share most
     of the habit's words, weighted by how rare they are, or be named after a
     subject few other skills mention."""
@@ -499,11 +549,11 @@ def best_skill(habit, catalog, about):
         named = habit["subject"] in words(spaced(name)) and spread[habit["subject"]] <= 5
         if named or (fit >= 0.6 and len(shared) >= 2):
             mentions = catalog[name][0].lower().count(habit["subject"])
-            fits.append((named, not catalog[name][1], round(fit, 1), mentions, name))
+            fits.append((named, not catalog[name][1], round(fit, 1), name in own, mentions, name))
     return max(fits)[-1] if fits else None
 
 
-def skill_ideas(db, claude, account, since, limit=3):
+def skill_ideas(db, claude, account, since, own=(), limit=3):
     """For each habit: a skill that already covers it, or one to create."""
     rows = db.execute("SELECT ts, text FROM prompts WHERE ts >= ? ORDER BY ts", (since,)).fetchall()
     folders = [r[0] for r in db.execute(
@@ -513,7 +563,7 @@ def skill_ideas(db, claude, account, since, limit=3):
     about = {name: words(spaced(name) + " " + text) for name, (text, _) in catalog.items()}
     ideas = []
     for habit in habits(rows):
-        match = best_skill(habit, catalog, about)
+        match = best_skill(habit, catalog, about, own)
         if match:
             if match.split(":")[-1] in used or any(i.get("skill") == match for i in ideas):
                 continue
@@ -635,7 +685,7 @@ def write_report(path, start, data, people, ideas, strings):
 
 # ---------------------------------------------------------------------- main
 
-def collect(claude, state, cache, config, week_start=0, language="en", now=None):
+def collect(claude, state, cache, config, week_start=0, language="en", now=None, folder=None):
     now = now or datetime.now()
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     with open(state / "lock", "w") as lock:
@@ -643,6 +693,11 @@ def collect(claude, state, cache, config, week_start=0, language="en", now=None)
         db = sqlite3.connect(state / "usage.db")
         db.executescript(SCHEMA)
         os.chmod(state / "usage.db", 0o600)
+        if db.execute("PRAGMA user_version").fetchone()[0] < READS:
+            # Read every transcript again; what is already kept is not counted twice.
+            db.execute("DELETE FROM files")
+            db.execute(f"PRAGMA user_version = {READS}")
+            db.commit()
         today = now.replace(hour=0, minute=0, second=0, microsecond=0)
         week = today - timedelta(days=(today.weekday() + 1 - week_start) % 7)
         day, seven = timedelta(days=1), timedelta(days=7)
@@ -652,7 +707,10 @@ def collect(claude, state, cache, config, week_start=0, language="en", now=None)
         if current and email:
             db.execute("INSERT OR REPLACE INTO accounts VALUES(?, ?)", (current, email))
         people = accounts(db, cache, current, now.timestamp())
-        ideas = skill_ideas(db, claude, current, (today - timedelta(days=IDEA_DAYS)).timestamp())
+        recent = (today - timedelta(days=IDEA_DAYS)).timestamp()
+        flow = workflow(db, folder or claude, recent)
+        own = {s["name"] for s in flow["skills"] if not s["project"]}
+        ideas = skill_ideas(db, claude, current, recent, own)
 
         # Every finished week still wholly on record gets its report, once.
         reports = state / "reports"
@@ -681,9 +739,12 @@ def collect(claude, state, cache, config, week_start=0, language="en", now=None)
             "accounts": people,
             "switchTo": switch_to(people),
             "skills": ideas,
+            "workflow": flow,
             "report": str(last_report) if last_report.exists() else "",
             "newReport": new_report,
         }
+        for period in ("today", "week", "lastWeek"):
+            add_skills(result[period]["tips"], own)
         db.close()
         return result
 
@@ -692,6 +753,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--week-start", type=int, default=0, choices=range(7), help="0 is Sunday")
     parser.add_argument("--lang", default="en")
+    parser.add_argument("--workflow", default="", help="folder with your own skills/ and agents/ (default: Claude Code's)")
     args = parser.parse_args()
     home = Path.home()
     override = os.environ.get("CLAUDE_CONFIG_DIR")
@@ -700,7 +762,8 @@ def main():
     state = Path(os.environ.get("XDG_STATE_HOME") or home / ".local/state") / "omarchy/baraa.claudeusage"
     cache = Path(os.environ.get("XDG_CACHE_HOME") or home / ".cache") / "omarchy/agent-usage"
     language = args.lang if re.fullmatch(r"[A-Za-z]{2,3}(-[A-Za-z]{2,4})?", args.lang) else "en"
-    json.dump(collect(claude, state, cache, config, args.week_start, language), sys.stdout)
+    json.dump(collect(claude, state, cache, config, args.week_start, language,
+                      folder=Path(args.workflow).expanduser() if args.workflow else None), sys.stdout)
 
 
 if __name__ == "__main__":

@@ -47,5 +47,14 @@
   "ideas": "Ask Claude for ideas",
   "usage": "Usage",
   "advice": "Advice",
-  "newTokens": "%1 new tokens"
+  "newTokens": "%1 new tokens",
+  "workflow": "Workflow",
+  "workflowHint": "Uses in the last 14 days. Click one to edit it.",
+  "mySkills": "Skills",
+  "onlyIn": "Skills only in %1",
+  "agents": "Agents",
+  "noSkills": "No skills yet",
+  "add": "Add one with Claude",
+  "improve": "Improve with Claude",
+  "tipSkill": "Your skill %1 helps with this."
 }

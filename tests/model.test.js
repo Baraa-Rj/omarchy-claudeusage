@@ -47,6 +47,13 @@ test("suggested skills become the command to paste", () => {
   assert.equal(Model.command({ kind: "install", plugin: "p@m" }), "/plugin install p@m")
 })
 
+test("new skills go to the workflow's folder", () => {
+  const idea = { kind: "create", text: "check it", count: 5 }
+  assert.match(Model.createPrompt(idea, { dir: "/w", links: false }), /\/w\/skills\/<name>\/SKILL\.md\.$/)
+  assert.match(Model.createPrompt(idea, { dir: "/w", links: true }), /\/w\/link\.sh/)
+  assert.deepEqual(plain(Model.projects([{ project: "" }, { project: "a" }, { project: "a" }])), ["a"])
+})
+
 test("no text in the widget can be read as markup", () => {
   const qml = read("BarWidget.qml")
   // Every text on the card is a Label, and Label is plain text.

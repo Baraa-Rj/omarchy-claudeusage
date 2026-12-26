@@ -24,6 +24,8 @@ BarWidget {
 
   readonly property var shown: usage ? usage[period] : null
   readonly property var locale: Qt.locale(Commons.I18n.formatLocale)
+  // Folder with your own skills/ and agents/; empty for Claude Code's own.
+  readonly property string workflowDir: String(setting("workflowDir", ""))
   readonly property string collector: decodeURIComponent(String(Qt.resolvedUrl("collect.py")).replace(/^file:\/\//, ""))
 
   function close() { popupOpen = false }
@@ -58,18 +60,20 @@ BarWidget {
     return match ? root.accountName(match) : ""
   }
 
-  function openReport() {
+
+  function openFile(path) {
     root.close()
-    Quickshell.execDetached(["omarchy-launch-editor", root.usage.report])
+    Quickshell.execDetached(["omarchy-launch-editor", path])
   }
 
+  // Starts Claude in the workflow's folder, where it adds and changes skills.
   function askClaude(prompt) {
     root.close()
-    Quickshell.execDetached(["omarchy-launch-tui", "claude", prompt])
+    Quickshell.execDetached({ command: ["omarchy-launch-tui", "claude", prompt], workingDirectory: root.usage.workflow.dir })
   }
 
   function useIdea(idea) {
-    if (idea.kind === "create") { root.askClaude(Model.createPrompt(idea)); return }
+    if (idea.kind === "create") { root.askClaude(Model.createPrompt(idea, root.usage.workflow)); return }
     Quickshell.execDetached(["wl-copy", "--", Model.command(idea)])
     root.copiedSkill = idea.skill
     copiedTimer.restart()
@@ -82,7 +86,8 @@ BarWidget {
   Process {
     id: collectProc
     command: ["nice", "-n", "19", "python3", "-I", root.collector,
-      "--week-start", String(root.locale.firstDayOfWeek % 7), "--lang", Commons.I18n.language || "en"]
+      "--week-start", String(root.locale.firstDayOfWeek % 7), "--lang", Commons.I18n.language || "en",
+      "--workflow", root.workflowDir]
     stdout: StdioCollector {
       onStreamFinished: {
         var usage = Model.parse(text)
@@ -177,6 +182,35 @@ BarWidget {
     }
   }
 
+  // One of your skills or agents: its name, what it is for and its recent uses.
+  component FlowRow: Item {
+    id: flow
+    required property var modelData
+    width: parent ? parent.width : 0
+    implicitHeight: flowStat.implicitHeight
+
+    Rectangle {
+      anchors.fill: parent
+      anchors.margins: -Style.space(2)
+      radius: Style.space(3)
+      color: Commons.Color.popups.text
+      opacity: flowMouse.containsMouse ? 0.1 : 0
+    }
+    StatRow {
+      id: flowStat
+      label: flow.modelData.name
+      detail: flow.modelData.about
+      value: flow.modelData.uses > 0 ? Commons.I18n.formatNumber(flow.modelData.uses) : "–"
+    }
+    MouseArea {
+      id: flowMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: root.openFile(flow.modelData.file)
+    }
+  }
+
   PopupCard {
     id: popup
     anchorItem: root
@@ -216,13 +250,15 @@ BarWidget {
             value: root.view
             options: [
               { value: "usage", label: strings.t("usage") },
-              { value: "advice", label: strings.t("advice") }
+              { value: "advice", label: strings.t("advice") },
+              { value: "workflow", label: strings.t("workflow") }
             ]
             onChanged: function(value) { root.view = value }
           }
         }
 
         ButtonGroup {
+          visible: root.view !== "workflow"
           focusable: false
           value: root.period
           options: [
@@ -350,6 +386,7 @@ BarWidget {
             delegate: Note {
               required property var modelData
               text: root.fill("tip." + modelData.id, modelData.values.map(root.tipValue))
+                + (modelData.skill ? " " + root.fill("tipSkill", ["/" + modelData.skill]) : "")
             }
           }
 
@@ -386,8 +423,41 @@ BarWidget {
             visible: root.usage !== null && root.usage.report !== ""
             topPadding: Style.space(6)
             spacing: Style.space(6)
-            Button { text: strings.t("openReport"); bordered: true; onClicked: root.openReport() }
+            Button { text: strings.t("openReport"); bordered: true; onClicked: root.openFile(root.usage.report) }
             Button { text: strings.t("ideas"); bordered: true; onClicked: root.askClaude(Model.ideasPrompt(root.usage.report)) }
+          }
+        }
+
+        Column {
+          id: flowColumn
+          visible: root.usage !== null && root.view === "workflow"
+          width: parent.width
+          spacing: Style.space(4)
+          readonly property var mine: root.usage ? root.usage.workflow : ({ skills: [], agents: [] })
+
+          Note { text: strings.t("workflowHint") }
+          Heading { text: strings.t("mySkills") }
+          Note { visible: flowColumn.mine.skills.length === 0; text: strings.t("noSkills") }
+          Repeater { model: Model.inProject(flowColumn.mine.skills, ""); delegate: FlowRow {} }
+          Repeater {
+            model: Model.projects(flowColumn.mine.skills)
+            delegate: Column {
+              id: projectSkills
+              required property string modelData
+              width: parent ? parent.width : 0
+              spacing: Style.space(4)
+              Heading { text: root.fill("onlyIn", [projectSkills.modelData]) }
+              Repeater { model: Model.inProject(flowColumn.mine.skills, projectSkills.modelData); delegate: FlowRow {} }
+            }
+          }
+          Heading { visible: flowColumn.mine.agents.length > 0; text: strings.t("agents") }
+          Repeater { model: flowColumn.mine.agents; delegate: FlowRow {} }
+
+          Row {
+            topPadding: Style.space(6)
+            spacing: Style.space(6)
+            Button { text: strings.t("add"); bordered: true; onClicked: root.askClaude(Model.addPrompt(root.usage.workflow)) }
+            Button { text: strings.t("improve"); bordered: true; onClicked: root.askClaude(Model.improvePrompt(root.usage.workflow, root.usage.report)) }
           }
         }
       }

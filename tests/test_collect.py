@@ -120,6 +120,35 @@ class Collect(unittest.TestCase):
         self.write("one", self.reply("m9", content=[{"type": "tool_use", "id": "t", "name": "Skill", "input": {"skill": "website-deploy"}}]))
         self.assertEqual([i["kind"] for i in self.run_it()["skills"]], ["create"])
 
+    def test_the_workflow_lists_skills_and_agents_with_their_uses(self):
+        flow = self.root / "flow"
+        for path, name in (("skills/correct", "correct"), ("projects/shop/skills/ship", "ship")):
+            (flow / path).mkdir(parents=True)
+            (flow / path / "SKILL.md").write_text(f"---\nname: {name}\ndescription: About {name}\n---\n")
+        (flow / "agents").mkdir()
+        (flow / "agents/skeptic.md").write_text("---\nname: skeptic\ndescription: Checks\n---\n")
+        call = lambda id, tool, **asked: {"type": "tool_use", "id": id, "name": tool, "input": asked}
+        self.write("one", self.reply("m1", content=[
+            call("1", "Skill", skill="correct"), call("2", "Read", file_path="/a/skills/correct/SKILL.md"),
+            call("3", "Agent", subagent_type="skeptic"), call("4", "Read", file_path="/a/skills/correct/notes.md")]))
+        out = collect.collect(self.root / "claude", self.root / "state", self.root / "cache", self.root / "claude.json",
+                              now=NOW, folder=flow)["workflow"]
+        self.assertEqual([(s["name"], s["project"], s["uses"]) for s in out["skills"]], [("correct", "", 2), ("ship", "shop", 0)])
+        self.assertEqual([(a["name"], a["uses"]) for a in out["agents"]], [("skeptic", 1)])
+
+    def test_a_tip_names_a_skill_only_when_you_have_it(self):
+        tips = [{"id": "toolErrors"}, {"id": "bigModel"}, {"id": "longChats"}]
+        collect.add_skills(tips, {"correct"})
+        self.assertEqual([t["skill"] for t in tips], ["correct", "", ""])
+
+    def test_reading_again_counts_nothing_twice(self):
+        self.write("one", self.reply("m1"), self.prompt("fix it now"))
+        before = self.run_it()["today"]
+        db = sqlite3.connect(self.root / "state/usage.db")
+        db.execute("PRAGMA user_version = 0")
+        db.close()
+        self.assertEqual(self.run_it()["today"], before)
+
     def test_old_chats_are_forgotten(self):
         self.write("one", self.reply("m1"), self.prompt("a private request"), {"type": "ai-title", "aiTitle": "Private"})
         self.run_it()
