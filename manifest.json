@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "baraa.claudeusage",
+  "name": "Claude Usage",
+  "version": "1.0.0",
+  "author": "baraa",
+  "description": "What you used Claude Code for, the tokens it took, and a weekly review with tips",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Claude Usage",
+    "description": "Today's Claude tokens; click for tasks, weekly review and tips",
+    "category": "AI",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
